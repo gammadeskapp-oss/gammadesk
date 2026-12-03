@@ -154,7 +154,19 @@ const SUB_RESEND_WINDOW_MS = 5_000;
  * `background` frames (the put/call flow's full chain, ~37k items for SPY) are
  * sent only when nothing else is waiting, so they never hold up a gamma book.
  */
-type SubFrame = { op: 'add' | 'remove'; items: Sub[]; priority?: boolean; background?: boolean };
+type SubFrame = { op: 'add' | 'remove' | 'readd'; items: Sub[]; priority?: boolean; background?: boolean };
+
+/**
+ * Is `s` still wanted by a queued frame? Adds: only if still held. Removes:
+ * only if released since. `readd` (remove then add, so dxLink sends a fresh
+ * snapshot of a subscription it already has): only if still held. A plain
+ * remove of a held key is dropped as stale — which is why a re-request must be
+ * one `readd` frame and never a remove frame followed by an add frame: the
+ * remove would be filtered out and dxLink ignores an add it already holds.
+ */
+function frameWants(op: SubFrame['op'], held: boolean): boolean {
+  return op === 'remove' ? !held : held;
+}
 /** Frames this small (an underlying, a candle series) skip the option backlog. */
 const SUB_PRIORITY_MAX_ITEMS = 4;
 /** How far below zero priority frames may take the bucket. */
@@ -371,8 +383,7 @@ class DxLinkFeed {
       const underlyings = [...this.subs.values()].filter(
         (s) => (s.type === 'Quote' || s.type === 'Trade') && !s.symbol.startsWith('.'),
       );
-      this.sendSubscription(underlyings, 'remove');
-      this.sendSubscription(underlyings, 'add');
+      this.sendSubscription(underlyings, 'readd');
       return;
     }
     if (now - this.stallNudgedAt > STALL_RECOVER_MS) {
@@ -513,7 +524,7 @@ class DxLinkFeed {
     }
   }
 
-  private sendSubscription(items: Sub[], op: 'add' | 'remove', background = false): void {
+  private sendSubscription(items: Sub[], op: SubFrame['op'], background = false): void {
     if (!this.ready || items.length === 0) return;
     if (background) {
       for (let i = 0; i < items.length; i += SUB_FRAME_ITEMS) {
@@ -566,17 +577,24 @@ class DxLinkFeed {
         op: queued.op,
         priority: queued.priority,
         background: queued.background,
-        items: queued.items.filter((s) => this.subs.has(`${s.type}:${s.symbol}`) === (queued.op === 'add')),
+        items: queued.items.filter((s) => frameWants(queued.op, this.subs.has(`${s.type}:${s.symbol}`))),
       };
       if (frame.items.length === 0) {
         queue.shift();
         continue;
       }
+      // A readd is two operations against the rate limit.
+      const cost = frame.op === 'readd' ? frame.items.length * 2 : frame.items.length;
       const floor = frame.priority ? -SUB_PRIORITY_DEBT : frame.background ? SUB_BACKGROUND_RESERVE : 0;
-      if (this.bucket - frame.items.length < floor) break;
+      if (this.bucket - cost < floor) break;
       queue.shift();
-      this.bucket -= frame.items.length;
-      this.send({ type: 'FEED_SUBSCRIPTION', channel: FEED_CHANNEL, [frame.op]: frame.items });
+      this.bucket -= cost;
+      if (frame.op === 'readd') {
+        this.send({ type: 'FEED_SUBSCRIPTION', channel: FEED_CHANNEL, remove: frame.items });
+        this.send({ type: 'FEED_SUBSCRIPTION', channel: FEED_CHANNEL, add: frame.items });
+      } else {
+        this.send({ type: 'FEED_SUBSCRIPTION', channel: FEED_CHANNEL, [frame.op]: frame.items });
+      }
       this.recentFrames.push({ at: now, frame });
     }
     this.recentFrames = this.recentFrames.filter((r) => now - r.at < SUB_RESEND_WINDOW_MS);
@@ -600,7 +618,7 @@ class DxLinkFeed {
       .map((f) => ({
         op: f.op,
         background: f.background,
-        items: f.items.filter((s) => this.subs.has(`${s.type}:${s.symbol}`) === (f.op === 'add')),
+        items: f.items.filter((s) => frameWants(f.op, this.subs.has(`${s.type}:${s.symbol}`))),
       }))
       .filter((f) => f.items.length > 0);
     this.recentFrames = [];
@@ -675,8 +693,7 @@ class DxLinkFeed {
       else if (s.type === 'Quote') state.quote = undefined;
     }
     const held = items.filter((s) => this.subs.has(`${s.type}:${s.symbol}`));
-    this.sendSubscription(held, 'remove');
-    this.sendSubscription(held, 'add');
+    this.sendSubscription(held, 'readd');
     const fresh = items.filter((s) => !this.subs.has(`${s.type}:${s.symbol}`));
     this.subscribe(fresh);
     return fresh;
@@ -882,11 +899,15 @@ export async function liveSnapshot(
     const last = holder.rerequestedAt.get(symbol) ?? 0;
     if (Date.now() - last > REREQUEST_EVERY_MS) {
       holder.rerequestedAt.set(symbol, Date.now());
+      // Only the event each contract lacks: refresh clears what it re-asks for.
       f.refresh(
-        missing().flatMap((r) => [
-          { type: 'Greeks' as const, symbol: r.streamerSymbol },
-          { type: 'Summary' as const, symbol: r.streamerSymbol },
-        ]),
+        missing().flatMap((r) => {
+          const s = f.states.get(r.streamerSymbol);
+          return [
+            ...(s?.greeks ? [] : [{ type: 'Greeks' as const, symbol: r.streamerSymbol }]),
+            ...(s?.summary ? [] : [{ type: 'Summary' as const, symbol: r.streamerSymbol }]),
+          ];
+        }),
       );
       rerequested = true;
       await waitFor(enough, 4_000);
