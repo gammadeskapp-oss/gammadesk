@@ -6,7 +6,7 @@ import { daysToExpiry, isExpired } from '../time';
 import { getAccessToken, getStreamerToken, invalidateStreamerToken, TASTY_API_BASE } from './tokens';
 import { applyCandle, candleBars, emptyCandleBook, type CandleBook } from './candleBook';
 import { HEADLINE_MAX_DTE, NEAR_MONEY_PCT, recordTrade, WIDE_MAX_DTE, WIDE_STRIKE_PCT, type FlowTally } from './flow';
-import { summariseBook } from './gex';
+import { contractSettled, summariseBook } from './gex';
 import type { DxCandle, DxEvent, FeedSnapshot, OptionRef, SymbolState } from './types';
 
 /**
@@ -878,11 +878,8 @@ export async function liveSnapshot(
     ]),
   );
 
-  const missing = () =>
-    options.filter((r) => {
-      const s = f.states.get(r.streamerSymbol);
-      return !(s?.greeks && s.summary);
-    });
+  // Settled = IV and OI, or OI 0 with no Greeks (a fresh listing dxFeed never prices; see contractSettled).
+  const missing = () => options.filter((r) => !contractSettled(f.states.get(r.streamerSymbol)));
   const enough = () => options.length > 0 && options.length - missing().length >= options.length * 0.9;
   await waitFor(enough, 6_000);
 
@@ -928,7 +925,7 @@ export async function liveSnapshot(
         : 'the missing contracts were re-requested from the stream';
     return {
       snapshot: { underlying: symbol, options: [], states: f.states },
-      error: `Waiting for the feed: open interest has arrived for ${have} of ${options.length} contracts — ${why}.`,
+      error: `Waiting for the feed: IV and open interest have arrived for ${have} of ${options.length} contracts — ${why}.`,
       health,
     };
   }

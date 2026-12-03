@@ -78,10 +78,30 @@ export function feedContracts(snapshot: FeedSnapshot, now: Date = new Date()): N
 }
 
 /**
+ * Has this contract told us everything the book needs from it? Either it has
+ * both an IV (Greeks) and open interest (Summary), or its Summary says open
+ * interest is 0 and no Greeks event has come.
+ *
+ * The second case is real and common: dxFeed sends no Greeks event at all for
+ * a freshly listed contract nobody holds yet. Measured 2026-12-03 on SPY's
+ * ±7% / 7-expiration book: all 1,394 Summary events arrived, 238 Greeks never
+ * did, and every one of those 238 had open interest 0 (166 of them in a
+ * just-listed expiration). Zero open interest is zero exposure, so the
+ * contract is known, not missing; counting it as missing held the book under
+ * the 90% gate forever.
+ */
+export function contractSettled(state: SymbolState | undefined): boolean {
+  const oi = state?.summary?.openInterest;
+  if (!finite(oi) || oi < 0) return false;
+  const iv = state?.greeks?.volatility;
+  if (finite(iv) && iv > 0) return true;
+  return oi === 0 && !state?.greeks;
+}
+
+/**
  * How complete one subscribed book is, for the exposure gate and the feed's
- * own tradeability check. A contract counts as complete once it has both an IV
- * (Greeks) and open interest (Summary) — the same two inputs `feedContracts`
- * needs. Totals are over the contracts that reported.
+ * own tradeability check. A contract counts as complete once `contractSettled`
+ * says so. Totals are over the contracts that reported.
  */
 export function summariseBook(
   options: OptionRef[],
@@ -93,11 +113,10 @@ export function summariseBook(
   for (const ref of options) {
     const s = states.get(ref.streamerSymbol);
     const oi = s?.summary?.openInterest;
-    const iv = s?.greeks?.volatility;
     if (finite(oi) && oi >= 0) openInterest += oi;
     const dv = s?.trade?.dayVolume;
     if (finite(dv) && dv > 0) volume += dv;
-    if (finite(oi) && oi >= 0 && finite(iv) && iv > 0) optionsComplete += 1;
+    if (contractSettled(s)) optionsComplete += 1;
   }
   return { optionsExpected: options.length, optionsComplete, openInterest, volume };
 }
