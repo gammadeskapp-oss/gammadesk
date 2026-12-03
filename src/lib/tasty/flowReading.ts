@@ -97,7 +97,11 @@ function build(
     const state = states.get(ref.streamerSymbol);
     const trade = state?.trade;
     const delta = state?.greeks?.delta;
-    const complete = Boolean(trade && state?.greeks && state?.summary);
+    // A fresh listing with open interest 0 never gets a Greeks event (see
+    // contractSettled) and has nothing to report; it is covered, not missing.
+    const complete =
+      Boolean(trade && state?.greeks && state?.summary) ||
+      (state?.summary?.openInterest === 0 && !state?.greeks && !(trade && trade.dayVolume > 0));
     if (complete) {
       fullHave += 1;
       if (near) nearHave += 1;

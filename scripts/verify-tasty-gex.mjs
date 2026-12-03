@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { registerTsImports } from './ts-imports.mjs';
 
 registerTsImports();
-const { feedContracts, spotFrom } = await import('../src/lib/tasty/gex.ts');
+const { contractSettled, feedContracts, spotFrom, summariseBook } = await import('../src/lib/tasty/gex.ts');
 const { mockSnapshot, streamerSymbol } = await import('../src/lib/tasty/mock.ts');
 const { buildPositioning, contractMetrics } = await import('../src/lib/exposure.ts');
 
@@ -182,6 +182,21 @@ const mockBook = (weightBy) =>
     now: new Date(now),
     meta: META,
   });
+check('a fresh listing (OI 0, no Greeks event) is settled; missing OI or IV with OI > 0 is not', () => {
+  const g = { eventType: 'Greeks', eventSymbol: '.X', volatility: 0.2 };
+  const sum = (oi) => ({ eventType: 'Summary', eventSymbol: '.X', openInterest: oi });
+  assert.equal(contractSettled({ receivedAt: 0, greeks: g, summary: sum(10) }), true);
+  assert.equal(contractSettled({ receivedAt: 0, summary: sum(0) }), true);
+  assert.equal(contractSettled({ receivedAt: 0, summary: sum(10) }), false);
+  assert.equal(contractSettled({ receivedAt: 0, greeks: g }), false);
+  assert.equal(contractSettled(undefined), false);
+  // The 2026-12-03 SPY shape: every Summary in, ~17% never priced, all OI 0 → complete.
+  const refs = Array.from({ length: 100 }, (_, i) => ({ streamerSymbol: `.S${i}`, type: 'call', strike: 100 + i, expiration: '2099-01-01' }));
+  const states = new Map(refs.map((r, i) => [r.streamerSymbol, i < 83
+    ? { receivedAt: 0, greeks: { ...g, eventSymbol: r.streamerSymbol }, summary: { ...sum(50), eventSymbol: r.streamerSymbol } }
+    : { receivedAt: 0, summary: { ...sum(0), eventSymbol: r.streamerSymbol } }]));
+  assert.equal(summariseBook(refs, states).optionsComplete, 100);
+});
 check('every mock contract carries IV and OI', () => assert.equal(mockContracts.length, mock.options.length));
 check('mock spot sits near the anchor', () => assert.ok(Math.abs(mockSpot - 672) / 672 < 0.005));
 check('mock is reproducible for the same instant', () => {
