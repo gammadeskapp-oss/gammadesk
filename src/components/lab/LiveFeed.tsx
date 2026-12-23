@@ -1,6 +1,8 @@
 import { AutoRefresh } from '@/components/AutoRefresh';
 import { formatPrice } from '@/lib/format';
 import type { LiveGammaReading } from '@/lib/tasty';
+import { isTastyOutage } from '@/lib/tasty/outage';
+import { TastyOutageNote } from './TastyOutageNote';
 import { LiveAsOf } from './LiveAsOf';
 
 /**
@@ -44,12 +46,13 @@ export function FeedStatusBanner({ reading }: { reading: LiveGammaReading }) {
   if (!down && reading.mode !== 'mock') return null;
   // The stream is up and the book is still filling (lib/tasty/dxlink liveSnapshot): not an outage.
   const filling = down && Boolean(reading.error?.startsWith('Waiting for the feed'));
+  const outage = down && isTastyOutage(reading.error);
   const error = reading.error?.replace(/\.+$/, '');
   return (
     <div
       role="alert"
       data-testid="lab-feed-status"
-      data-state={filling ? 'filling' : down ? 'down' : 'mock'}
+      data-state={filling ? 'filling' : outage ? 'outage' : down ? 'down' : 'mock'}
       className={`border-2 px-3.5 py-2.5 text-xs leading-relaxed ${
         down && !filling ? 'border-bear bg-bear/10 text-bear' : 'border-flip bg-flip/10 text-flip'
       }`}
@@ -57,12 +60,16 @@ export function FeedStatusBanner({ reading }: { reading: LiveGammaReading }) {
       <p className="text-sm font-bold uppercase tracking-[0.14em]">
         {filling
           ? 'Live options book still loading — no live gamma yet'
+          : outage
+            ? 'Tastytrade is down — no live gamma on this tab'
           : down
             ? 'Live feed down — no live gamma on this tab'
             : 'Mock feed — not live market data'}
       </p>
       <p className="mt-1 text-term-dim">
-        {down
+        {outage
+          ? <><TastyOutageNote error={reading.error} /> The levels and exposure panels stay unavailable until then rather than being filled from the 15-min-delayed public snapshot. The chart&rsquo;s candles are always the delayed bar feed.</>
+          : down
           ? <>{filling ? 'Tastytrade dxLink has not delivered a complete book' : 'Tastytrade dxLink returned nothing usable'} for {reading.symbol}{error ? <>: <span className={filling ? 'text-flip' : 'text-bear'}>{error}</span></> : null}. The levels and exposure panels are shown as unavailable rather than filled from the 15-min-delayed public snapshot. The chart&rsquo;s candles are always the delayed bar feed. This page re-reads the feed every {LIVE_STAMP_REFRESH_MS / 1000}s.</>
           : <>TASTY_SOURCE is not set to <code>live</code> on this deployment, so every gamma number below is synthetic, anchored on the delayed Cboe spot. Set TASTY_SOURCE=live with the Tastytrade credentials to read dxLink.</>}
       </p>
