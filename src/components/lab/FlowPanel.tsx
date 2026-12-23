@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FLOW_LEAN, flowLeanLabel, HEADLINE_MAX_DTE, NEAR_MONEY_PCT, THIN_EXPIRY_SHARE, WIDE_MAX_DTE, WIDE_STRIKE_PCT, type FlowLean } from '@/lib/tasty/flow';
 import type { LiveFlowReading } from '@/lib/tasty/flowReading';
+import { isTastyOutage } from '@/lib/tasty/outage';
 import { LiveAsOf } from './LiveAsOf';
+import { TastyOutageNote } from './TastyOutageNote';
 
 /**
  * SPY put/call FLOW on `/lab`, off the Tastytrade dxLink stream.
@@ -85,6 +87,7 @@ export function FlowPanel() {
   }, [poll]);
 
   const isDown = Boolean(fetchError) || reading?.status === 'down';
+  const outage = !fetchError && isDown && isTastyOutage(reading?.error);
   // What to draw numbers from: the current reading when it is good, else the last good one (greyed).
   const shown = reading?.status === 'ok' && !fetchError ? reading : lastGood;
   const stale = isDown && shown !== null;
@@ -125,13 +128,19 @@ export function FlowPanel() {
 
       {isDown && (
         <div role="alert" data-testid="lab-flow-down" className="border-2 border-bear bg-bear/10 px-3 py-2 text-bear">
-          <p className="text-sm font-bold uppercase tracking-[0.14em]">Live flow feed down — not live</p>
+          <p className="text-sm font-bold uppercase tracking-[0.14em]">
+            {outage ? 'Tastytrade is down — flow is not live' : 'Live flow feed down — not live'}
+          </p>
           <p className="mt-1 text-term-dim">
-            {fetchError ?? reading?.error ?? 'The dxLink stream returned nothing usable.'}{' '}
+            {outage ? (
+              <TastyOutageNote error={reading?.error} />
+            ) : (
+              (fetchError ?? reading?.error ?? 'The dxLink stream returned nothing usable.')
+            )}{' '}
             {stale && shown
               ? `The numbers below are the last good reading, from ${clockEt(shown.computedAtMs)} ET, greyed out — they are not current.`
               : 'No flow numbers are shown until the stream is back.'}{' '}
-            Retrying every {POLL_MS / 1000}s.
+            {!outage && `Retrying every ${POLL_MS / 1000}s.`}
           </p>
         </div>
       )}

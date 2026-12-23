@@ -1,4 +1,5 @@
 import 'server-only';
+import { tastyHttpError } from './outage';
 
 /**
  * Tastytrade credentials → access token → streamer token. Server-only.
@@ -60,7 +61,7 @@ async function fetchAccessToken(): Promise<string> {
     body,
     cache: 'no-store',
   });
-  if (!res.ok) throw new TastyAuthError(`Tastytrade OAuth answered ${res.status}.`);
+  if (!res.ok) throw new TastyAuthError(tastyHttpError('OAuth', res.status));
   const json = (await res.json()) as { access_token?: string; expires_in?: number };
   if (!json.access_token) throw new TastyAuthError('Tastytrade OAuth returned no access token.');
   const ttl = typeof json.expires_in === 'number' && json.expires_in > 0 ? json.expires_in * 1000 : DEFAULT_ACCESS_TTL_MS;
@@ -82,7 +83,7 @@ async function fetchStreamerToken(): Promise<{ token: string; url: string }> {
     headers: { authorization: `Bearer ${bearer}`, accept: 'application/json' },
     cache: 'no-store',
   });
-  if (!res.ok) throw new TastyAuthError(`Tastytrade quote-token endpoint answered ${res.status}.`);
+  if (!res.ok) throw new TastyAuthError(tastyHttpError('quote-token endpoint', res.status));
   const json = (await res.json()) as {
     data?: { token?: string; 'dxlink-url'?: string; 'expires-at'?: string; level?: string };
   };

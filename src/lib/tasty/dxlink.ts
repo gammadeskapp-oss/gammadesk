@@ -3,6 +3,7 @@ import 'server-only';
 import { marketStatus } from '../marketPhase';
 import type { FeedHealth } from '../decision/exposureGate';
 import { daysToExpiry, isExpired } from '../time';
+import { tastyHttpError } from './outage';
 import { getAccessToken, getStreamerToken, invalidateStreamerToken, TASTY_API_BASE } from './tokens';
 import { applyCandle, candleBars, emptyCandleBook, type CandleBook } from './candleBook';
 import { HEADLINE_MAX_DTE, NEAR_MONEY_PCT, recordTrade, WIDE_MAX_DTE, WIDE_STRIKE_PCT, type FlowTally } from './flow';
@@ -781,7 +782,7 @@ export async function fetchChain(underlying: string, now: Date = new Date()): Pr
     cache: 'no-store',
   });
   if (res.status === 404) throw new Error('No option chain on Tastytrade for this symbol.');
-  if (!res.ok) throw new Error(`Tastytrade option chain answered ${res.status}.`);
+  if (!res.ok) throw new Error(tastyHttpError('option chain', res.status));
   const json = (await res.json()) as NestedChain;
   const refs: OptionRef[] = [];
   for (const e of json.data?.items?.[0]?.expirations ?? []) {
